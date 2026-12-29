@@ -51,12 +51,47 @@ SOCIALS = [
 ]
 
 
+def youtube_btn():
+    """Big prominent YouTube button: YouTube is the growth platform, so it
+    leads every button row; Spotify/Apple stay normal outline buttons."""
+    return ('<a class="btn btn-youtube" href="https://www.youtube.com/@ChanaUnleashed" '
+            'target="_blank" rel="noopener" aria-label="Watch ChanaUnleashed on YouTube">'
+            '&#9654; Watch on YouTube</a>')
+
+
 def apple_btn(slug):
     apple_id = APPLE_IDS.get(slug)
     if not apple_id:
         return ""
     return (f'<a class="btn btn-outline" href="https://podcasts.apple.com/us/podcast/id{apple_id}" '
             'target="_blank" rel="noopener">&#9654; Apple Podcasts</a>')
+
+
+# One script wires up every big share row on a page; include it once only,
+# after the last share row, else handlers would attach twice.
+SHARE_SCRIPT = """<script>(function(){function copyLink(b,u,msg){var old=b.textContent;function done(){b.textContent=msg||"Copied!";setTimeout(function(){b.textContent=old},msg?3500:2000)}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(u).then(done,function(){window.prompt("Copy this link:",u)})}else{window.prompt("Copy this link:",u)}}document.querySelectorAll("[data-copy]").forEach(function(b){b.addEventListener("click",function(){copyLink(b,b.getAttribute("data-copy"),b.getAttribute("data-copy-msg"))})});document.querySelectorAll("[data-share-main]").forEach(function(b){b.addEventListener("click",function(){var u=b.getAttribute("data-share-url"),t=b.getAttribute("data-share-title");if(navigator.share){navigator.share({title:t,text:t,url:u}).catch(function(){})}else{copyLink(b,u)}})});})();</script>"""
+
+
+def share_row(page_url, share_title, button_label):
+    """Big share row: main share/copy + WhatsApp/Facebook/X/Threads/
+    TikTok/Instagram/Copy link. TikTok and Instagram have no web share
+    URL, so those buttons copy the link for pasting in the app."""
+    text_q = quote(share_title, safe="")
+    url_q = quote(page_url, safe="")
+    threads_q = quote(f"{share_title} {page_url}", safe="")
+    title_attr = html.escape(share_title, quote=True)
+    url_attr = html.escape(page_url, quote=True)
+    return f"""
+<div class="share-big" aria-label="{html.escape(button_label, quote=True)}">
+<button type="button" class="share-main" data-share-main data-share-title="{title_attr}" data-share-url="{url_attr}">&#128279; {html.escape(button_label)}</button>
+<a href="https://wa.me/?text={text_q}%20{url_q}" target="_blank" rel="noopener">WhatsApp</a>
+<a href="https://www.facebook.com/sharer/sharer.php?u={url_q}" target="_blank" rel="noopener">Facebook</a>
+<a href="https://twitter.com/intent/tweet?text={text_q}&amp;url={url_q}" target="_blank" rel="noopener">X</a>
+<a href="https://www.threads.net/intent/post?text={threads_q}" target="_blank" rel="noopener">Threads</a>
+<button type="button" class="share-copy" data-copy="{url_attr}" data-copy-msg="Link copied — paste in TikTok">TikTok</button>
+<button type="button" class="share-copy" data-copy="{url_attr}" data-copy-msg="Link copied — paste in Instagram">Instagram</button>
+<button type="button" class="share-copy" data-copy="{url_attr}">Copy link</button>
+</div>"""
 
 CSS = """
 :root{--bg:#0d0b08;--card:#1a160f;--card2:#221c12;--text:#f5efe3;--muted:#c9b995;
@@ -95,12 +130,29 @@ padding:.65rem 1.3rem;border-radius:10px;text-decoration:none;border:1px solid v
 .btn:hover{background:var(--gold2)}
 .btn-outline{background:transparent;color:var(--gold2)}
 .btn-outline:hover{background:var(--card2);color:var(--gold2)}
-.actions{display:flex;flex-wrap:wrap;gap:.7rem;margin:1rem 0}
+.btn-youtube{background:linear-gradient(180deg,#b30000,#7a0000);color:#ffe600;
+border:3px solid #ffe600;padding:1rem 2rem;font-size:1.22rem;font-weight:900;
+border-radius:14px;box-shadow:0 8px 24px rgba(200,0,0,.45);letter-spacing:.01em;
+text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:2px}
+.btn-youtube:hover{background:linear-gradient(180deg,#990000,#660000);color:#ffe600}
+.actions{display:flex;flex-wrap:wrap;gap:.7rem;margin:1rem 0;align-items:center}
+@media(max-width:640px){.btn-youtube{flex:1 1 100%;text-align:center;font-size:1.25rem;padding:1.1rem}}
 .share{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;margin:1.5rem 0}
 .share span{color:var(--muted);font-weight:700;margin-right:.2rem}
 .share a,.share button{background:var(--card);color:var(--text);border:1px solid var(--border);
 border-radius:999px;padding:.45rem .95rem;text-decoration:none;font-weight:700;font-size:.92rem;cursor:pointer;font-family:inherit}
 .share a:hover,.share button:hover{border-color:var(--gold);color:var(--gold2)}
+.share-big{display:flex;flex-wrap:wrap;gap:.7rem;align-items:stretch;margin:.25rem 0 1.1rem}
+.share-big .share-main{background:var(--gold);color:#171106;border:2px solid var(--gold);
+border-radius:12px;padding:1rem 1.7rem;font-weight:900;font-size:1.12rem;cursor:pointer;
+font-family:inherit;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.share-big .share-main:hover{background:var(--gold2)}
+.share-big a,.share-big .share-copy{background:transparent;color:var(--gold2);
+border:2px solid var(--gold);border-radius:12px;padding:.95rem 1.25rem;text-decoration:none;
+font-weight:800;font-size:1rem;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center}
+.share-big a:hover,.share-big .share-copy:hover{background:var(--card2);color:#ffe08a}
+@media(max-width:640px){.share-big .share-main{flex:1 1 100%;font-size:1.15rem;padding:1.05rem}
+.share-big a,.share-big .share-copy{flex:1 1 auto;justify-content:center}}
 .notes a{color:var(--gold2);font-weight:700;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .notes a:hover{color:#ffe08a}
 .prevnext{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:2.5rem 0 0;max-width:900px}
@@ -128,6 +180,10 @@ padding:.8rem 1.1rem;font-weight:800;cursor:pointer;font-family:inherit;font-siz
 .social a{background:var(--card);border:1px solid var(--border);border-radius:999px;
 padding:.45rem .95rem;text-decoration:none;font-weight:700;color:var(--text)}
 .social a:hover{border-color:var(--gold);color:var(--gold2)}
+.social a.social-youtube{background:linear-gradient(180deg,#b30000,#7a0000);color:#ffe600;
+border:3px solid #ffe600;padding:.85rem 1.6rem;font-size:1.12rem;font-weight:900;
+box-shadow:0 8px 24px rgba(200,0,0,.45)}
+.social a.social-youtube:hover{background:linear-gradient(180deg,#990000,#660000);color:#ffe600}
 #toTop{position:fixed;right:1rem;bottom:1rem;z-index:20;background:var(--gold);color:#171106;
 border:1px solid var(--gold);border-radius:999px;padding:.7rem 1rem;font-weight:900;cursor:pointer;
 font-family:inherit;display:none;box-shadow:0 6px 20px rgba(0,0,0,.45)}
@@ -297,7 +353,7 @@ def shell(title, description, path, body, og_image="", json_ld=None):
 {body}
 </main>
 <footer>
-<nav class="social" aria-label="Social links">{''.join(f'<a href="{u}" target="_blank" rel="noopener">{n}</a>' for n, u in SOCIALS)}</nav>
+<nav class="social" aria-label="Social links">{''.join(f'<a class="social-youtube" href="{u}" target="_blank" rel="noopener">&#9654; {n}</a>' if n == "YouTube" else f'<a href="{u}" target="_blank" rel="noopener">{n}</a>' for n, u in SOCIALS)}</nav>
 <p>{html.escape(DISCLOSURE)}</p>
 <p>&copy; {datetime.now(timezone.utc).year} ChanaUnleashed &middot; Podcasts for your day and your night &middot;
 <a href="{LINKTREE}" target="_blank" rel="noopener">linktr.ee/chanaunleashed</a></p>
@@ -458,23 +514,18 @@ def build():
             spotify_btn = ""
             link_host = (urlparse(ep.get("link", "")).hostname or "").lower()
             if link_host.endswith("spotify.com") and ("/episode" in ep["link"]):
-                spotify_btn = (f'<a class="btn" href="{html.escape(ep["link"], quote=True)}" '
+                spotify_btn = (f'<a class="btn btn-outline" href="{html.escape(ep["link"], quote=True)}" '
                                'target="_blank" rel="noopener">&#9654; Listen on Spotify</a>')
-            download_btn = (f'<a class="btn btn-outline" href="{html.escape(ep["audio"], quote=True)}" '
-                            'download target="_blank" rel="noopener">&#11015; Download MP3</a>') if ep["audio"] else ""
             ep_badges = '<div class="badges" style="margin:.6rem 0">' + "".join(
                 f'<span class="badge">{html.escape(x)}</span>'
                 for x in [ep["date_label"], ep["duration"]] if x) + "</div>"
-            share_text = quote(f'{ep["title"]} — {title}', safe="")
-            share_url = quote(page_url, safe="")
-            share_row = f"""
-<div class="share"><span>Share:</span>
-<button type="button" data-copy="{html.escape(page_url, quote=True)}">Copy link</button>
-<a href="https://wa.me/?text={share_text}%20{share_url}" target="_blank" rel="noopener">WhatsApp</a>
-<a href="https://www.facebook.com/sharer/sharer.php?u={share_url}" target="_blank" rel="noopener">Facebook</a>
-<a href="https://twitter.com/intent/tweet?text={share_text}&amp;url={share_url}" target="_blank" rel="noopener">X</a>
-</div>
-<script>document.querySelectorAll("[data-copy]").forEach(function(b){{b.addEventListener("click",function(){{var u=b.getAttribute("data-copy");function done(){{b.textContent="Copied!";setTimeout(function(){{b.textContent="Copy link"}},2000)}}if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(u).then(done,function(){{window.prompt("Copy this link:",u)}})}}else{{window.prompt("Copy this link:",u)}}}})}});</script>"""
+            share_markup = share_row(page_url, f'{ep["title"]} \u2014 {title}',
+                                     "Share this episode")
+            share_row_top = share_markup
+            # Script goes after the bottom row so both rows exist in the DOM
+            # when querySelectorAll wires up their buttons.
+            share_row_bottom = ('<h2>Share this episode</h2>' + share_markup
+                                + SHARE_SCRIPT)
             prev_ep = episodes[idx + 1] if idx + 1 < len(episodes) else None
             next_ep = episodes[idx - 1] if idx > 0 else None
             pn = ""
@@ -496,15 +547,16 @@ def build():
 <h1>{html.escape(ep['title'])}</h1>
 <p class="subtitle">{html.escape(title)}{' &middot; ' + meta_bits if meta_bits else ''}</p>
 {player}
+{share_row_top}
 {ep_badges}
-<div class="actions">{spotify_btn}{apple_btn(slug)}<a class="btn btn-outline" href="https://www.youtube.com/@ChanaUnleashed" target="_blank" rel="noopener">&#9654; Watch on YouTube</a><a class="btn btn-outline" href="{LINKTREE}" target="_blank" rel="noopener">All Links</a>{download_btn}</div>
+<div class="actions">{youtube_btn()}{spotify_btn}{apple_btn(slug)}<a class="btn btn-outline" href="{LINKTREE}" target="_blank" rel="noopener">All Links</a></div>
 </div></div>
 {disclosure_box}
 <div class="notes">{ep['desc_html']}</div>
-{share_row}
 <p style="margin-top:2rem"><a class="btn" href="{LINKTREE}" target="_blank" rel="noopener">Follow ChanaUnleashed everywhere</a></p>
 {pn}
 {more}
+{share_row_bottom}
 """
             json_ld = {
                 "@context": "https://schema.org",
@@ -544,7 +596,8 @@ def build():
 <a class="back" href="../../index.html">&larr; All podcasts</a>
 <h1>{html.escape(title)}</h1>
 <p class="subtitle">{html.escape(show['description'])}<br><span id="epCount">{len(episodes)}</span> episodes</p>
-<div class="actions">{apple_btn(slug)}<a class="btn btn-outline" href="https://www.youtube.com/@ChanaUnleashed" target="_blank" rel="noopener">&#9654; Watch on YouTube</a></div>
+<div class="actions">{youtube_btn()}{apple_btn(slug)}</div>
+{share_row(f"{SITE_URL}/shows/{slug}/index.html", f"{title} — ChanaUnleashed", "Share this show")}
 <div class="toolbar">
 <input class="searchbox" id="epSearch" type="search" placeholder="Search episodes in this show..." aria-label="Search episodes in this show">
 <button class="sortbtn" id="sortToggle" type="button">Sort: Newest first</button>
@@ -571,6 +624,7 @@ btn.textContent=newest?"Sort: Newest first":"Sort: Oldest first";
 }});
 }})();
 </script>
+{SHARE_SCRIPT}
 """
         (show_dir / "index.html").write_text(
             shell(title, show["description"], f"shows/{slug}/index.html", show_body, og_image=cover),
@@ -596,6 +650,8 @@ btn.textContent=newest?"Sort: Newest first":"Sort: Oldest first";
 <p class="subtitle">Nine original ChanaUnleashed shows: health, sleep, mystery, psychology,
 wonders, money, Buddhism, friendly company, and personal safety. Every episode has its own
 page here, updated automatically.</p>
+<div class="actions">{youtube_btn()}</div>
+{share_row(f"{SITE_URL}/", "ChanaUnleashed — Podcasts for your day and your night", "Share ChanaUnleashed")}
 <div class="toolbar">
 <input class="searchbox" id="siteSearch" type="search" placeholder="Search all episodes... try sleep, money, fasting" aria-label="Search all episodes">
 <button class="sortbtn" id="randomEp" type="button">&#127922; Random episode</button>
@@ -609,6 +665,9 @@ page here, updated automatically.</p>
 <h2>Latest episodes</h2>
 <div class="grid">{latest_cards}</div>
 <p style="margin-top:2rem"><a class="btn" href="{LINKTREE}" target="_blank" rel="noopener">All ChanaUnleashed links</a></p>
+<h2>Share ChanaUnleashed</h2>
+{share_row(f"{SITE_URL}/", "ChanaUnleashed — Podcasts for your day and your night", "Share ChanaUnleashed")}
+{SHARE_SCRIPT}
 <script>
 (function(){{
 var input=document.getElementById("siteSearch"),wrap=document.getElementById("searchWrap"),
@@ -654,11 +713,13 @@ load().then(function(d){{if(d.length)window.location.href=d[Math.floor(Math.rand
         encoding="utf-8",
     )
 
-    music_body = """
+    music_body = f"""
 <h1>Music</h1>
 <p class="subtitle">Original instrumental music by ChanaUnleashed — lo-fi, ambient and piano
 for study, calm evenings and sleep. New releases are announced on our social pages first.</p>
+{share_row(f"{SITE_URL}/music.html", "Music by ChanaUnleashed", "Share this page")}
 <p><a class="btn" href="https://linktr.ee/chanaunleashed" target="_blank" rel="noopener">Follow for music releases</a></p>
+{SHARE_SCRIPT}
 """
     (OUT / "music.html").write_text(
         shell("Music", "Original lo-fi, ambient and piano instrumental music by ChanaUnleashed.",
@@ -666,13 +727,15 @@ for study, calm evenings and sleep. New releases are announced on our social pag
         encoding="utf-8",
     )
 
-    about_body = """
+    about_body = f"""
 <h1>About ChanaUnleashed</h1>
 <p class="notes">Podcaster, entrepreneur &amp; creator covering health, sleep, mystery,
 psychology, wonders, money &amp; Buddhism, daily media, and original lo-fi &amp; ambient music.</p>
 <p class="notes" style="margin-top:1rem">Podcasts for your day and your night — nine shows,
 made with care, spreading to listeners all over the world.</p>
+{share_row(f"{SITE_URL}/about.html", "About ChanaUnleashed", "Share this page")}
 <p style="margin-top:1.75rem"><a class="btn" href="https://linktr.ee/chanaunleashed" target="_blank" rel="noopener">All Links</a></p>
+{SHARE_SCRIPT}
 """
     (OUT / "about.html").write_text(
         shell("About", "Podcaster, entrepreneur and creator covering health, sleep, mystery, psychology, wonders, money and Buddhism.",
@@ -696,8 +759,10 @@ made with care, spreading to listeners all over the world.</p>
 <h1>Health Picks</h1>
 <p class="subtitle">Every product our Fat Loss, Healthy Food and Fasting episodes honestly
 teach about, in one place. {len(pick_cards)} picks.</p>
+{share_row(f"{SITE_URL}/health-picks.html", "Health Picks — ChanaUnleashed", "Share this page")}
 <div class="disclosure"><strong>Affiliate disclosure:</strong> {html.escape(DISCLOSURE)}</div>
 <div class="grid">{''.join(pick_cards)}</div>
+{SHARE_SCRIPT}
 """
     (OUT / "health-picks.html").write_text(
         shell("Health Picks", "Products honestly taught in ChanaUnleashed health episodes, with affiliate disclosure.",
@@ -723,8 +788,10 @@ teach about, in one place. {len(pick_cards)} picks.</p>
     topics_body = f"""
 <h1>Topics</h1>
 <p class="subtitle">Browse ChanaUnleashed episodes by topic.</p>
+{share_row(f"{SITE_URL}/topics.html", "Topics — ChanaUnleashed podcasts", "Share this page")}
 <p>{topic_cloud}</p>
 {''.join(topic_blocks)}
+{SHARE_SCRIPT}
 """
     (OUT / "topics.html").write_text(
         shell("Topics", "Browse all ChanaUnleashed podcast episodes by topic.",
