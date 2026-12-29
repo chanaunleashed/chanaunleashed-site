@@ -10,13 +10,15 @@ import html
 import json
 import os
 import re
+import shutil
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, quote_plus, urljoin, urlparse
 
 SITE_URL = os.environ.get(
     "SITE_URL", "https://chanaunleashed.github.io/chanaunleashed-site"
@@ -24,6 +26,8 @@ SITE_URL = os.environ.get(
 OUT = Path(__file__).parent / "dist"
 LINKTREE = "https://linktr.ee/chanaunleashed"
 ICON_URL = os.environ.get("ICON_URL", "https://d3t3ozftmdmh3i.cloudfront.net/staging/podcast_uploaded_nologo/47256364/47256364-1795454586241-b61be1ef892cd.jpg")
+FAVICON_SRC = Path(__file__).parent / "favicon.png"  # gold King, 512x512, in repo root
+HAS_FAVICON = FAVICON_SRC.exists()
 ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 DISCLOSURE = (
     "Some links on this site are affiliate links. If you buy through them, "
@@ -41,6 +45,37 @@ APPLE_IDS = {
     "someone-to-talk-to": "6850282015",
     # spot-the-danger: Apple ID unknown, button omitted
 }
+SPOTIFY_IDS = {
+    "fat-loss-healthy-food-and-fasting": "0gpdIvAui3qqjxr01gPNBS",
+    "bedtime-stories": "4jfnwTtZHekOXLLHjoIiEr",
+    "night-mysteries": "7jfqFFyT4Tch1IVZFFGstK",
+    "mindunleashed": "5aVV2eG9YZNkPIK54cXZy7",
+    "one-minute-wonder": "6I0yHT0Gcf83jB7POacbxy",
+    "money-in-one-minute": "2BnfmwqF1zMUPdQ1R1dHkk",
+    "buddhism-for-modern-life": "4SjbqRYfo3BEzN6onZIzcw",
+    "someone-to-talk-to": "6vMxa3J76gRIh8bT6atIut",
+    "spot-the-danger": "50t9lwiNNPb4Id8yskRqOO",
+}
+# Soft accent colour per show: light shade only, dark eco kept, so visitors
+# can tell shows apart at a glance. Key = short class suffix.
+SHOW_ACCENTS = {
+    "fat-loss-healthy-food-and-fasting": "health",      # light green
+    "bedtime-stories": "bedtime",                       # light purple
+    "night-mysteries": "night",                         # dark blue
+    "mindunleashed": "mind",                            # teal
+    "one-minute-wonder": "wonder",                      # orange
+    "money-in-one-minute": "money",                     # gold-green
+    "buddhism-for-modern-life": "buddhism",             # saffron
+    "someone-to-talk-to": "someone",                    # soft pink
+    "spot-the-danger": "spot",                          # red-grey
+}
+
+
+def accent_class(slug):
+    key = SHOW_ACCENTS.get(slug)
+    return f" show-{key}" if key else ""
+
+
 SOCIALS = [
     ("YouTube", "https://www.youtube.com/@ChanaUnleashed"),
     ("Instagram", "https://www.instagram.com/chanaunleashed"),
@@ -59,6 +94,23 @@ def youtube_btn():
             '&#9654; Watch on YouTube</a>')
 
 
+def spotify_show_btn(slug):
+    spotify_id = SPOTIFY_IDS.get(slug)
+    if not spotify_id:
+        return ""
+    return (f'<a class="btn btn-outline" href="https://open.spotify.com/show/{spotify_id}" '
+            'target="_blank" rel="noopener">&#9654; Listen on Spotify</a>')
+
+
+def google_btn(topic=""):
+    """Normal outline button: searching the brand + topic on Google helps
+    people find (and signals) ChanaUnleashed. Clearly labelled."""
+    query = "ChanaUnleashed" + (f" {topic}" if topic else "")
+    return (f'<a class="btn btn-outline btn-google" href="https://www.google.com/search?q={quote_plus(query)}" '
+            'target="_blank" rel="noopener" aria-label="Search ChanaUnleashed on Google">'
+            '&#128269; Search on Google</a>')
+
+
 def apple_btn(slug):
     apple_id = APPLE_IDS.get(slug)
     if not apple_id:
@@ -66,6 +118,14 @@ def apple_btn(slug):
     return (f'<a class="btn btn-outline" href="https://podcasts.apple.com/us/podcast/id{apple_id}" '
             'target="_blank" rel="noopener">&#9654; Apple Podcasts</a>')
 
+
+
+def top_actions(google_topic="", below=""):
+    """Top line half-half: Watch on YouTube + Search on Google, each 50%.
+    Other buttons (Spotify/Apple/All Links) sit compact in the row below."""
+    below_row = f'<div class="actions">{below}</div>' if below else ""
+    return (f'<div class="actions-top">{youtube_btn()}{google_btn(google_topic)}</div>'
+            + below_row)
 
 # One script wires up every big share row on a page; include it once only,
 # after the last share row, else handlers would attach twice.
@@ -84,13 +144,13 @@ def share_row(page_url, share_title, button_label):
     return f"""
 <div class="share-big" aria-label="{html.escape(button_label, quote=True)}">
 <button type="button" class="share-main" data-share-main data-share-title="{title_attr}" data-share-url="{url_attr}">&#128279; {html.escape(button_label)}</button>
-<a href="https://wa.me/?text={text_q}%20{url_q}" target="_blank" rel="noopener">WhatsApp</a>
-<a href="https://www.facebook.com/sharer/sharer.php?u={url_q}" target="_blank" rel="noopener">Facebook</a>
-<a href="https://twitter.com/intent/tweet?text={text_q}&amp;url={url_q}" target="_blank" rel="noopener">X</a>
-<a href="https://www.threads.net/intent/post?text={threads_q}" target="_blank" rel="noopener">Threads</a>
-<button type="button" class="share-copy" data-copy="{url_attr}" data-copy-msg="Link copied — paste in TikTok">TikTok</button>
-<button type="button" class="share-copy" data-copy="{url_attr}" data-copy-msg="Link copied — paste in Instagram">Instagram</button>
-<button type="button" class="share-copy" data-copy="{url_attr}">Copy link</button>
+<a class="share-whatsapp" href="https://wa.me/?text={text_q}%20{url_q}" target="_blank" rel="noopener">WhatsApp</a>
+<a class="share-facebook" href="https://www.facebook.com/sharer/sharer.php?u={url_q}" target="_blank" rel="noopener">Facebook</a>
+<a class="share-x" href="https://twitter.com/intent/tweet?text={text_q}&amp;url={url_q}" target="_blank" rel="noopener">X</a>
+<a class="share-threads" href="https://www.threads.net/intent/post?text={threads_q}" target="_blank" rel="noopener">Threads</a>
+<button type="button" class="share-copy share-tiktok" data-copy="{url_attr}" data-copy-msg="Link copied — paste in TikTok">TikTok</button>
+<button type="button" class="share-copy share-instagram" data-copy="{url_attr}" data-copy-msg="Link copied — paste in Instagram">Instagram</button>
+<button type="button" class="share-copy share-copylink" data-copy="{url_attr}">Copy link</button>
 </div>"""
 
 CSS = """
@@ -135,24 +195,31 @@ border:3px solid #ffe600;padding:1rem 2rem;font-size:1.22rem;font-weight:900;
 border-radius:14px;box-shadow:0 8px 24px rgba(200,0,0,.45);letter-spacing:.01em;
 text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:2px}
 .btn-youtube:hover{background:linear-gradient(180deg,#990000,#660000);color:#ffe600}
-.actions{display:flex;flex-wrap:wrap;gap:.7rem;margin:1rem 0;align-items:center}
-@media(max-width:640px){.btn-youtube{flex:1 1 100%;text-align:center;font-size:1.25rem;padding:1.1rem}}
+.actions{display:flex;flex-wrap:wrap;gap:.55rem;margin:.55rem 0 1rem;align-items:stretch}
+.actions .btn{flex:1 1 auto;text-align:center;padding:.6rem .9rem}
+.actions-top{display:flex;gap:.7rem;margin:1rem 0 .55rem;align-items:stretch}
+.actions-top .btn{flex:1 1 0;display:inline-flex;align-items:center;justify-content:center;
+text-align:center;padding:1rem .6rem;font-size:1.22rem;font-weight:900;border-radius:14px}
+.actions-top .btn-google{border:3px solid var(--gold);color:var(--gold2)}
+.actions-top .btn-google:hover{background:var(--card2);color:#ffe08a}
+@media(max-width:640px){.actions-top{gap:.5rem}
+.actions-top .btn{font-size:1.02rem;padding:.95rem .35rem}}
 .share{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;margin:1.5rem 0}
 .share span{color:var(--muted);font-weight:700;margin-right:.2rem}
 .share a,.share button{background:var(--card);color:var(--text);border:1px solid var(--border);
 border-radius:999px;padding:.45rem .95rem;text-decoration:none;font-weight:700;font-size:.92rem;cursor:pointer;font-family:inherit}
 .share a:hover,.share button:hover{border-color:var(--gold);color:var(--gold2)}
-.share-big{display:flex;flex-wrap:wrap;gap:.7rem;align-items:stretch;margin:.25rem 0 1.1rem}
+.share-big{display:flex;flex-wrap:wrap;gap:.45rem;align-items:stretch;margin:.25rem 0 1rem}
 .share-big .share-main{background:var(--gold);color:#171106;border:2px solid var(--gold);
-border-radius:12px;padding:1rem 1.7rem;font-weight:900;font-size:1.12rem;cursor:pointer;
+border-radius:12px;padding:.7rem 1.1rem;font-weight:900;font-size:1.02rem;cursor:pointer;
 font-family:inherit;box-shadow:0 6px 20px rgba(0,0,0,.35)}
 .share-big .share-main:hover{background:var(--gold2)}
 .share-big a,.share-big .share-copy{background:transparent;color:var(--gold2);
-border:2px solid var(--gold);border-radius:12px;padding:.95rem 1.25rem;text-decoration:none;
-font-weight:800;font-size:1rem;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center}
+border:2px solid var(--gold);border-radius:12px;padding:.6rem .8rem;text-decoration:none;
+font-weight:800;font-size:.94rem;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;justify-content:center}
 .share-big a:hover,.share-big .share-copy:hover{background:var(--card2);color:#ffe08a}
-@media(max-width:640px){.share-big .share-main{flex:1 1 100%;font-size:1.15rem;padding:1.05rem}
-.share-big a,.share-big .share-copy{flex:1 1 auto;justify-content:center}}
+@media(max-width:640px){.share-big .share-main{flex:1 1 100%;font-size:1.08rem;padding:.85rem}
+.share-big a,.share-big .share-copy{flex:1 1 21%;padding:.6rem .3rem;font-size:.9rem}}
 .notes a{color:var(--gold2);font-weight:700;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .notes a:hover{color:#ffe08a}
 .prevnext{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:2.5rem 0 0;max-width:900px}
@@ -176,8 +243,9 @@ color:var(--text);padding:.8rem 1rem;font-size:1rem;font-family:inherit}
 .sortbtn{background:var(--card);color:var(--gold2);border:1px solid var(--border);border-radius:12px;
 padding:.8rem 1.1rem;font-weight:800;cursor:pointer;font-family:inherit;font-size:.95rem}
 .sortbtn:hover{border-color:var(--gold)}
-.social{display:flex;flex-wrap:wrap;gap:.55rem;justify-content:center;margin:0 auto 1rem}
-.social a{background:var(--card);border:1px solid var(--border);border-radius:999px;
+.social{display:flex;flex-wrap:wrap;gap:.55rem;justify-content:center;align-items:center;margin:0 auto 1rem}
+.social a{display:inline-flex;align-items:center;justify-content:center;line-height:1.2;
+background:var(--card);border:1px solid var(--border);border-radius:999px;
 padding:.45rem .95rem;text-decoration:none;font-weight:700;color:var(--text)}
 .social a:hover{border-color:var(--gold);color:var(--gold2)}
 .social a.social-youtube{background:linear-gradient(180deg,#b30000,#7a0000);color:#ffe600;
@@ -195,9 +263,53 @@ padding:.18rem .65rem;font-size:.8rem;font-weight:800}
 .pick{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:1.1rem;
 display:flex;flex-direction:column;gap:.55rem}
 .pick:hover{border-color:var(--gold)}
+.pick-img{display:block;width:100%;height:180px;object-fit:contain;background:#fff;
+border-radius:10px;padding:.5rem;box-sizing:border-box}
 .topic{display:inline-block;background:var(--card);border:1px solid var(--border);border-radius:999px;
 padding:.5rem 1rem;margin:0 .45rem .7rem 0;text-decoration:none;font-weight:800}
 .topic:hover{border-color:var(--gold)}
+/* Soft light brand tints for share buttons: less yellow overall, labels
+   stay on every button so colour is never the only cue. Dark text on the
+   light tints keeps contrast high. Main Share stays gold; YouTube red/
+   yellow stays the only strong button. */
+.share-big a.share-whatsapp{background:#d9f2df;border-color:#7fc98f;color:#14532d}
+.share-big a.share-facebook{background:#dbeafe;border-color:#8db4ec;color:#123a6e}
+.share-big a.share-x{background:#e9e9e9;border-color:#b5b5b5;color:#161616}
+.share-big a.share-threads{background:#ececec;border-color:#bcbcbc;color:#262626}
+.share-big .share-tiktok{background:linear-gradient(120deg,#d7f4f6,#fde3ec);
+border-color:#9fd3d8;color:#274046}
+.share-big .share-instagram{background:linear-gradient(120deg,#fde2f0,#e6dcfb);
+border-color:#e3a8c8;color:#6d214f}
+.share-big .share-copylink{background:#f7e7bd;border-color:#d9b95c;color:#5c4300}
+.share-big a.share-whatsapp:hover,.share-big a.share-facebook:hover,
+.share-big a.share-x:hover,.share-big a.share-threads:hover,
+.share-big .share-tiktok:hover,.share-big .share-instagram:hover,
+.share-big .share-copylink:hover{filter:brightness(1.06);color:inherit}
+/* Per-show soft accent shades (light tint only, dark background kept) */
+.show-health{--accent:#7fd08a;--accent-soft:rgba(80,180,100,.15);--accent-text:#bdeec4}
+.show-bedtime{--accent:#b79ced;--accent-soft:rgba(140,110,220,.17);--accent-text:#ddd0ff}
+.show-night{--accent:#7aa7e8;--accent-soft:rgba(50,90,180,.22);--accent-text:#c3d9ff}
+.show-mind{--accent:#5fc9c0;--accent-soft:rgba(50,170,160,.15);--accent-text:#b8efe9}
+.show-wonder{--accent:#f2a65a;--accent-soft:rgba(230,140,50,.15);--accent-text:#ffd9ae}
+.show-money{--accent:#c9d66b;--accent-soft:rgba(170,190,70,.15);--accent-text:#e6efb0}
+.show-buddhism{--accent:#eda04b;--accent-soft:rgba(220,140,40,.16);--accent-text:#ffd6a3}
+.show-someone{--accent:#f2a7c3;--accent-soft:rgba(230,130,170,.15);--accent-text:#ffd3e2}
+.show-spot{--accent:#d98a8a;--accent-soft:rgba(180,85,85,.16);--accent-text:#f2c9c9}
+.card[class*="show-"],.pick[class*="show-"]{border-top:4px solid var(--accent);
+background:linear-gradient(180deg,var(--accent-soft),var(--card) 55%)}
+.card[class*="show-"]:hover,.pick[class*="show-"]:hover{border-color:var(--accent)}
+.card[class*="show-"] .card-title{color:var(--accent-text)}
+[class*="show-"] .badge{background:var(--accent-soft);border-color:var(--accent);
+color:var(--accent-text)}
+.page-head{border:1px solid var(--accent,var(--border));border-top:5px solid var(--accent,var(--gold));
+border-radius:16px;padding:1.4rem 1.4rem .6rem;margin-bottom:1.6rem;
+background:linear-gradient(180deg,var(--accent-soft,transparent),rgba(0,0,0,0) 75%)}
+.page-head h1{color:var(--accent-text,var(--text))}
+.page-head .subtitle{margin-bottom:1rem}
+.hero.page-head{align-items:start}
+.prevnext[class*="show-"] a{border-top:3px solid var(--accent)}
+.prevnext[class*="show-"] .pn-label{color:var(--accent-text)}
+@media(max-width:640px){.page-head{padding:1rem 1rem .4rem}}
 """
 
 ALLOWED_TAGS = {"p", "br", "a", "strong", "b", "em", "i", "ul", "ol", "li", "blockquote"}
@@ -312,6 +424,8 @@ def shell(title, description, path, body, og_image="", json_ld=None):
     depth = path.count("/") if path else 0
     root = "../" * depth if depth else "./"
     og = f'<meta property="og:image" content="{html.escape(og_image, quote=True)}">' if og_image else ""
+    icon_href = f"{root}favicon.png" if HAS_FAVICON else ICON_URL
+    icon_type = ' type="image/png"' if HAS_FAVICON else ""
     ld = ""
     if json_ld:
         ld = f'<script type="application/ld+json">{json.dumps(json_ld, ensure_ascii=False)}</script>'
@@ -324,8 +438,8 @@ def shell(title, description, path, body, og_image="", json_ld=None):
 <meta name="description" content="{html.escape(description, quote=True)}">
 <meta name="theme-color" content="#0d0b08">
 <link rel="manifest" href="{root}manifest.webmanifest">
-<link rel="apple-touch-icon" href="{ICON_URL}">
-<link rel="icon" href="{ICON_URL}">
+<link rel="apple-touch-icon" href="{icon_href}">
+<link rel="icon"{icon_type} href="{icon_href}">
 <link rel="alternate" type="application/rss+xml" title="ChanaUnleashed latest episodes" href="{root}feed.xml">
 <link rel="search" type="application/opensearchdescription+xml" title="ChanaUnleashed" href="{root}opensearch.xml">
 <link rel="canonical" href="{html.escape(canonical, quote=True)}">
@@ -342,7 +456,7 @@ def shell(title, description, path, body, og_image="", json_ld=None):
 <header><div class="bar">
 <a class="brand" href="{root}index.html">ChanaUnleashed</a>
 <nav aria-label="Main">
-<a href="{root}index.html">Podcasts</a>
+<a href="{root}index.html">Podcasts &amp; Topics</a>
 <a href="{root}health-picks.html">Health Picks</a>
 <a href="{root}topics.html">Topics</a>
 <a href="{root}music.html">Music</a>
@@ -369,6 +483,97 @@ def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "ChanaUnleashedSiteBuilder/1.0"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         return ET.fromstring(resp.read())
+
+
+# --- Health Picks product images -------------------------------------------
+# Resolve each affiliate link's redirect chain to its ASIN, then use
+# Amazon's own product-image URL pattern. Results cache in products.json
+# (repo root) so daily builds stay fast; build works fine without it.
+# Disclosure stays on the page; images are Amazon's, via their pattern only.
+PRODUCTS_CACHE = Path(__file__).parent / "products.json"
+ASIN_RE = re.compile(r"(?:/dp/|/gp/product/|/gp/aw/d/)([A-Z0-9]{10})(?:[/?&#]|$)")
+BROWSER_UA = {"User-Agent": "Mozilla/5.0 (compatible; ChanaUnleashedSiteBuilder/1.0)"}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def asin_from_url(url):
+    m = ASIN_RE.search(url or "")
+    return m.group(1) if m else ""
+
+
+def resolve_asin(url):
+    """Follow redirects manually, stopping as soon as an ASIN appears in a
+    URL/Location — never fetch the Amazon product page itself."""
+    asin = asin_from_url(url)
+    if asin:
+        return asin
+    opener = urllib.request.build_opener(_NoRedirect)
+    current = url
+    for _ in range(6):
+        try:
+            with opener.open(urllib.request.Request(current, headers=BROWSER_UA), timeout=10) as resp:
+                return asin_from_url(resp.geturl())
+        except urllib.error.HTTPError as exc:
+            location = exc.headers.get("Location", "") if exc.headers else ""
+            if not location:
+                return ""
+            current = urljoin(current, location)
+            asin = asin_from_url(current)
+            if asin:
+                return asin
+        except Exception:
+            return ""
+    return asin_from_url(current)
+
+
+def product_image_url(asin):
+    """Amazon product image, verified real: the pattern returns a 43-byte
+    1x1 GIF placeholder for some ASINs, which counts as no image.
+    Returns (image_url, confirmed) — confirmed False on network errors so
+    transient failures are not cached."""
+    if not asin:
+        return "", True
+    url = f"https://images-na.ssl-images-amazon.com/images/P/{asin}.01.LZZZZZZZ.jpg"
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers=BROWSER_UA)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            length = int(resp.headers.get("Content-Length") or 0)
+            if ctype.startswith(("image/jpeg", "image/png", "image/webp")) and length != 43:
+                return url, True
+            return "", True  # placeholder / not a real product photo
+    except urllib.error.HTTPError:
+        return "", True
+    except Exception:
+        return "", False
+
+
+def load_products_cache():
+    try:
+        data = json.loads(PRODUCTS_CACHE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def pick_image(pick, cache):
+    """(image_url, is_product_image) for a Health Pick, using/updating cache."""
+    url = pick["url"].strip()
+    entry = cache.get(url)
+    if not isinstance(entry, dict):
+        asin = resolve_asin(url)
+        image, confirmed = product_image_url(asin)
+        entry = {"asin": asin, "image": image}
+        if confirmed:
+            cache[url] = entry
+    if entry.get("image"):
+        return entry["image"], True
+    cover = pick["episodes"][0].get("cover", "") if pick["episodes"] else ""
+    return cover, False
 
 
 def child_text(elem, tag):
@@ -402,7 +607,7 @@ def ep_card(ep, href, show_title=False):
             for x in [ep.get("date_label", ""), ep.get("duration", "")] if x) + "</span>"
     search_text = html.escape(f'{ep["title"]} {ep["show_title"]}'.lower(), quote=True)
     return (
-        f'<a class="card ep-card" href="{href}" data-date="{html.escape(ep["date_iso"], quote=True)}" '
+        f'<a class="card ep-card{accent_class(ep.get("show_slug", ""))}" href="{href}" data-date="{html.escape(ep["date_iso"], quote=True)}" '
         f'data-search="{search_text}">{cover_tag}'
         f'<span class="card-title">{html.escape(ep["title"])}</span>'
         f'{badges}<span class="card-meta">{meta}</span></a>'
@@ -421,6 +626,8 @@ def build():
                 except OSError:
                     pass
     OUT.mkdir(parents=True, exist_ok=True)
+    if HAS_FAVICON:
+        shutil.copyfile(FAVICON_SRC, OUT / "favicon.png")
 
     sitemap = ["", "music.html", "about.html"]
     show_cards = []
@@ -476,7 +683,8 @@ def build():
                 topics.setdefault(tag, []).append(ep)
             if slug == "fat-loss-healthy-food-and-fasting":
                 for url, text in re.findall(r'<a href="([^"]+)"[^>]*>(.*?)</a>', ep["desc_html"]):
-                    if not is_amazon(html.unescape(url)):
+                    url = html.unescape(url).strip()
+                    if not is_amazon(url):
                         continue
                     name = re.sub(r"<[^>]+>", "", html.unescape(text)).strip(" \u2060\u2022:-")
                     cur = health_picks.setdefault(url, {"url": url, "name": "", "episodes": []})
@@ -489,6 +697,7 @@ def build():
                 "title": ep["title"], "show": title,
                 "url": f"shows/{slug}/{ep['slug']}.html",
                 "cover": ep["cover"], "date": ep["date_label"],
+                "accent": SHOW_ACCENTS.get(slug, ""),
             })
 
         for idx, ep in enumerate(episodes):
@@ -534,7 +743,7 @@ def build():
                            f'<span class="pn-title">{html.escape(prev_ep["title"])}</span></a>') if prev_ep else "<span></span>"
                 pn_next = (f'<a class="pn-next" href="{next_ep["slug"]}.html"><span class="pn-label">Next episode &rarr;</span>'
                            f'<span class="pn-title">{html.escape(next_ep["title"])}</span></a>') if next_ep else "<span></span>"
-                pn = f'<nav class="prevnext" aria-label="Episode navigation">{pn_prev}{pn_next}</nav>'
+                pn = f'<nav class="prevnext{accent_class(slug)}" aria-label="Episode navigation">{pn_prev}{pn_next}</nav>'
             more = ""
             if len(episodes) > 1:
                 picks = [episodes[(idx + 1 + i) % len(episodes)] for i in range(min(6, len(episodes) - 1))]
@@ -543,19 +752,20 @@ def build():
 
             body = f"""
 <a class="back" href="index.html">&larr; {html.escape(title)}</a>
-<div class="hero"><div>{cover_tag}</div><div>
+<div class="hero page-head{accent_class(slug)}"><div>{cover_tag}</div><div>
 <h1>{html.escape(ep['title'])}</h1>
 <p class="subtitle">{html.escape(title)}{' &middot; ' + meta_bits if meta_bits else ''}</p>
 {player}
 {share_row_top}
 {ep_badges}
-<div class="actions">{youtube_btn()}{spotify_btn}{apple_btn(slug)}<a class="btn btn-outline" href="{LINKTREE}" target="_blank" rel="noopener">All Links</a></div>
+{top_actions(ep['title'], spotify_btn + apple_btn(slug) + f'<a class="btn btn-outline" href="{LINKTREE}" target="_blank" rel="noopener">All Links</a>')}
 </div></div>
 {disclosure_box}
 <div class="notes">{ep['desc_html']}</div>
 <p style="margin-top:2rem"><a class="btn" href="{LINKTREE}" target="_blank" rel="noopener">Follow ChanaUnleashed everywhere</a></p>
 {pn}
 {more}
+{top_actions(ep['title'])}
 {share_row_bottom}
 """
             json_ld = {
@@ -594,16 +804,19 @@ def build():
         ) or '<p class="subtitle">Episodes are being synced. Please check back soon.</p>'
         show_body = f"""
 <a class="back" href="../../index.html">&larr; All podcasts</a>
+<div class="page-head{accent_class(slug)}">
 <h1>{html.escape(title)}</h1>
 <p class="subtitle">{html.escape(show['description'])}<br><span id="epCount">{len(episodes)}</span> episodes</p>
-<div class="actions">{youtube_btn()}{apple_btn(slug)}</div>
+{top_actions(title, spotify_show_btn(slug) + apple_btn(slug))}
 {share_row(f"{SITE_URL}/shows/{slug}/index.html", f"{title} — ChanaUnleashed", "Share this show")}
+</div>
 <div class="toolbar">
 <input class="searchbox" id="epSearch" type="search" placeholder="Search episodes in this show..." aria-label="Search episodes in this show">
 <button class="sortbtn" id="sortToggle" type="button">Sort: Newest first</button>
 </div>
 <p class="subtitle" id="noResults" hidden>No episodes match your search.</p>
 <div class="grid" id="epGrid">{cards}</div>
+{top_actions(title)}
 <script>
 (function(){{
 var grid=document.getElementById("epGrid"),input=document.getElementById("epSearch"),
@@ -635,7 +848,7 @@ btn.textContent=newest?"Sort: Newest first":"Sort: Oldest first";
             f'alt="{html.escape(title, quote=True)} cover art" loading="lazy">' if cover else ""
         )
         show_cards.append(f"""
-<a class="card" href="shows/{slug}/index.html">{cover_tag}
+<a class="card show-card{accent_class(slug)}" href="shows/{slug}/index.html">{cover_tag}
 <span class="card-title">{html.escape(title)}</span>
 <span class="card-meta">{html.escape(show['description'])}</span>
 <span class="card-meta">{len(episodes)} episodes</span></a>""")
@@ -650,7 +863,11 @@ btn.textContent=newest?"Sort: Newest first":"Sort: Oldest first";
 <p class="subtitle">Nine original ChanaUnleashed shows: health, sleep, mystery, psychology,
 wonders, money, Buddhism, friendly company, and personal safety. Every episode has its own
 page here, updated automatically.</p>
-<div class="actions">{youtube_btn()}</div>
+<p class="notes" style="margin-bottom:1.75rem">ChanaUnleashed is a podcaster, entrepreneur
+and creator based in Tokyo, Japan, making honest, friendly podcasts for your day and your
+night — plus daily media and original lo-fi and ambient music. Start with any show below,
+or read <a href="about.html">more about ChanaUnleashed</a>.</p>
+{top_actions()}
 {share_row(f"{SITE_URL}/", "ChanaUnleashed — Podcasts for your day and your night", "Share ChanaUnleashed")}
 <div class="toolbar">
 <input class="searchbox" id="siteSearch" type="search" placeholder="Search all episodes... try sleep, money, fasting" aria-label="Search all episodes">
@@ -665,6 +882,7 @@ page here, updated automatically.</p>
 <h2>Latest episodes</h2>
 <div class="grid">{latest_cards}</div>
 <p style="margin-top:2rem"><a class="btn" href="{LINKTREE}" target="_blank" rel="noopener">All ChanaUnleashed links</a></p>
+{top_actions()}
 <h2>Share ChanaUnleashed</h2>
 {share_row(f"{SITE_URL}/", "ChanaUnleashed — Podcasts for your day and your night", "Share ChanaUnleashed")}
 {SHARE_SCRIPT}
@@ -676,7 +894,7 @@ index=null;
 function load(){{if(index)return Promise.resolve(index);
 return fetch("search.json").then(function(r){{return r.json()}}).then(function(d){{index=d;return d}})}}
 function card(ep){{
-var a=document.createElement("a");a.className="card";a.href=ep.url;
+var a=document.createElement("a");a.className="card ep-card"+(ep.accent?" show-"+ep.accent:"");a.href=ep.url;
 if(ep.cover){{var img=document.createElement("img");img.className="cover";img.src=ep.cover;
 img.alt=ep.title+" cover art";img.loading="lazy";a.appendChild(img)}}
 var t=document.createElement("span");t.className="card-title";t.textContent=ep.title;a.appendChild(t);
@@ -729,10 +947,48 @@ for study, calm evenings and sleep. New releases are announced on our social pag
 
     about_body = f"""
 <h1>About ChanaUnleashed</h1>
-<p class="notes">Podcaster, entrepreneur &amp; creator covering health, sleep, mystery,
-psychology, wonders, money &amp; Buddhism, daily media, and original lo-fi &amp; ambient music.</p>
-<p class="notes" style="margin-top:1rem">Podcasts for your day and your night — nine shows,
-made with care, spreading to listeners all over the world.</p>
+<div class="notes">
+<p>ChanaUnleashed is a podcaster, entrepreneur and creator based in Tokyo, Japan.
+He makes podcasts for your day and your night: honest, friendly shows you can
+listen to while you work, walk, cook, rest, or fall asleep. Nine original shows
+are already here on this site, every episode with its own page, and new episodes
+keep arriving — some every day, some through the week — so there is always
+something fresh waiting for you, whenever in the world you press play.</p>
+<p>For your health and your body, <strong>Fat Loss, Healthy Food and Fasting</strong>
+teaches honestly: what works, what does not, and what is worth buying wisely.
+No medical promises, no magic tricks — just clear education about food, fasting,
+sleep, supplements and health technology, explained in simple words. When a
+product is honestly taught in an episode, its link is shared openly with an
+affiliate disclosure, because trust matters more than a quick sale.</p>
+<p>For your night, <strong>Bedtime Stories with ChanaUnleashed</strong> retells calm
+public-domain folk tales with Grandpa and Granny, for children and adults who
+want to slow down and sleep well. <strong>Night Mysteries with ChanaUnleashed</strong>
+tells true unsolved stories the honest way: what is known, what is unknown, and
+nothing invented. And when the night feels long or lonely, <strong>Someone to
+Talk To</strong> keeps you company with cozy, friendly conversation — a warm voice
+beside you, like a friend sitting nearby.</p>
+<p>For your mind, <strong>MindUnleashed with ChanaUnleashed</strong> explores psychology
+for daily life: why we think, feel and act the way we do, graded honestly so you
+know how sure we really are. <strong>One Minute Wonder with ChanaUnleashed</strong>
+gives you one surprising true fact every day, in about one minute.
+<strong>Money in One Minute with ChanaUnleashed</strong> shares simple money habits
+and saving ideas, one small action at a time — education only, never financial
+advice, and never profit promises.</p>
+<p>For your heart, <strong>Buddhism for Modern Life with ChanaUnleashed</strong> shares
+Buddhist wisdom for modern daily life: one Pali word, one teaching, and practical
+steps you can use today. Teach, do not preach — all religions are respected here.
+And for your safety, <strong>Spot the Danger: Personal Safety &amp; Scam Prevention</strong>
+teaches the warning signs to notice before trouble starts, so you can spot danger
+and scams early and act safe in the first ten seconds.</p>
+<p>Beyond the podcasts, ChanaUnleashed makes daily media for social platforms and
+original lo-fi, ambient and piano music for study, calm evenings and sleep.
+Everything here is made with care, one episode at a time, and spread to listeners
+all over the world — because one honest episode, shared with one friend, can
+travel further than any advertisement. If something here helps you, the kindest
+thing you can do is share it with someone who needs it.</p>
+<p>Podcasts for your day and your night. Welcome to ChanaUnleashed — we are glad
+you are here.</p>
+</div>
 {share_row(f"{SITE_URL}/about.html", "About ChanaUnleashed", "Share this page")}
 <p style="margin-top:1.75rem"><a class="btn" href="https://linktr.ee/chanaunleashed" target="_blank" rel="noopener">All Links</a></p>
 {SHARE_SCRIPT}
@@ -744,17 +1000,43 @@ made with care, spreading to listeners all over the world.</p>
     )
 
 
-    # Health Picks page: every affiliate product link from Health descriptions
+    # Health Picks page: every affiliate product link from Health descriptions.
+    # Each tile shows the product image on top (Amazon image pattern via
+    # ASIN), falling back to the source episode cover when unavailable.
+    products_cache = load_products_cache()
+    cache_before = json.dumps(products_cache, sort_keys=True)
     pick_cards = []
+    pick_img_stats = {"product": 0, "fallback": 0}
     for pick in sorted(health_picks.values(), key=lambda x: (x["name"] or x["url"]).lower()):
         name = pick["name"] or pick["episodes"][0]["title"]
         ep_links = "<br>".join(
             f'From: <a href="shows/{e["show_slug"]}/{e["slug"]}.html">{html.escape(e["title"])}</a>'
             for e in pick["episodes"])
+        img_url, is_product = pick_image(pick, products_cache)
+        pick_img_stats["product" if is_product else "fallback"] += 1
+        img_tag = ""
+        if img_url:
+            cover = pick["episodes"][0].get("cover", "") if pick["episodes"] else ""
+            onerror = ""
+            if is_product and cover:
+                onerror = (f' onerror="this.onerror=null;this.src='
+                           f'&quot;{html.escape(cover, quote=True)}&quot;"')
+            img_tag = (f'<a href="{html.escape(pick["url"], quote=True)}" target="_blank" '
+                       f'rel="sponsored nofollow noopener" aria-label="{html.escape(name, quote=True)} on Amazon">'
+                       f'<img class="pick-img" src="{html.escape(img_url, quote=True)}" '
+                       f'alt="{html.escape(name, quote=True)}" loading="lazy"{onerror}></a>')
         pick_cards.append(f"""
-<div class="pick"><span class="card-title">{html.escape(name)}</span>
+<div class="pick show-health">{img_tag}<span class="card-title">{html.escape(name)}</span>
 <span class="card-meta">{ep_links}</span>
 <p><a class="btn" href="{html.escape(pick['url'], quote=True)}" target="_blank" rel="sponsored nofollow noopener">See it on Amazon</a></p></div>""")
+    if json.dumps(products_cache, sort_keys=True) != cache_before:
+        try:
+            PRODUCTS_CACHE.write_text(
+                json.dumps(products_cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"WARNING products cache not saved: {exc}")
+    print(f"Health Picks images: {pick_img_stats['product']} product, "
+          f"{pick_img_stats['fallback']} episode-cover fallback, {len(pick_cards)} tiles")
     picks_body = f"""
 <h1>Health Picks</h1>
 <p class="subtitle">Every product our Fat Loss, Healthy Food and Fasting episodes honestly
@@ -827,7 +1109,9 @@ teach about, in one place. {len(pick_cards)} picks.</p>
         "description": "Nine original podcasts for your day and your night.",
         "start_url": ".", "scope": ".", "display": "standalone",
         "background_color": "#0d0b08", "theme_color": "#0d0b08",
-        "icons": [{"src": ICON_URL, "sizes": "512x512", "type": "image/jpeg",
+        "icons": [{"src": "favicon.png" if HAS_FAVICON else ICON_URL,
+                   "sizes": "512x512",
+                   "type": "image/png" if HAS_FAVICON else "image/jpeg",
                    "purpose": "any"}],
     }, indent=2), encoding="utf-8")
 
