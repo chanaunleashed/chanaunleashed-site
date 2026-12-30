@@ -3,7 +3,7 @@
 
 Stdlib only. Output: dist/
 Config: SITE_URL env var (no trailing slash), e.g.
-  SITE_URL=https://chanaunleashed.github.io python3 build.py
+  SITE_URL=https://chanaunleashed.com python3 build.py
 """
 import hashlib
 import html
@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import quote, quote_plus, urljoin, urlparse
 
 SITE_URL = os.environ.get(
-    "SITE_URL", "https://chanaunleashed.github.io"
+    "SITE_URL", "https://chanaunleashed.com"
 ).rstrip("/")
 OUT = Path(__file__).parent / "dist"
 LINKTREE = "https://linktr.ee/chanaunleashed"
@@ -56,6 +56,22 @@ SPOTIFY_IDS = {
     "someone-to-talk-to": "6vMxa3J76gRIh8bT6atIut",
     "spot-the-danger": "50t9lwiNNPb4Id8yskRqOO",
 }
+# YouTube podcast playlists (RSS-imported). Episodes are matched to videos
+# by normalised title at build time for the lazy YouTube player. Shows
+# without a known playlist ID fall back to the channel button.
+YOUTUBE_CHANNEL = "https://www.youtube.com/@ChanaUnleashed"
+YOUTUBE_PLAYLISTS = {
+    "fat-loss-healthy-food-and-fasting": "PLFfVxeZKe4KM",
+    "bedtime-stories": "PLU7dNkqEG-I0",
+    "night-mysteries": "PLeJdel7hBTM0",
+    "mindunleashed": "PLPMM5CtkHTG4",
+    "one-minute-wonder": "PLelp6Pk6Kr74",
+    "money-in-one-minute": "PLGNKfMaR0U4w",
+    "buddhism-for-modern-life": "PLRHpb510csTE",
+    "someone-to-talk-to": "PLT1lgcYVnnug",
+    "spot-the-danger": "PLRFSKsINsG7w",
+}
+
 # Soft accent colour per show: light shade only, dark eco kept, so visitors
 # can tell shows apart at a glance. Key = short class suffix.
 SHOW_ACCENTS = {
@@ -126,6 +142,205 @@ def top_actions(google_topic="", below=""):
     below_row = f'<div class="actions">{below}</div>' if below else ""
     return (f'<div class="actions-top">{youtube_btn()}{google_btn(google_topic)}</div>'
             + below_row)
+
+def youtube_music_btn(ep_title, video_id=""):
+    """YouTube Music button: direct video when matched, else a search for
+    the episode so the button always lands somewhere useful."""
+    if video_id:
+        href = f"https://music.youtube.com/watch?v={video_id}"
+    else:
+        href = ("https://music.youtube.com/search?q="
+                + quote_plus(f"{ep_title} ChanaUnleashed"))
+    return (f'<a class="btn btn-outline btn-ytmusic" href="{html.escape(href, quote=True)}" '
+            'target="_blank" rel="noopener" aria-label="Listen on YouTube Music">'
+            '&#9654; YouTube Music</a>')
+
+
+def watch_row(slug, ep_title, video_id, spotify_btn):
+    """First-row play/listen/watch buttons. YouTube leads (it gives the
+    channel more chances than Spotify/Amazon), then YouTube Music,
+    Spotify, Apple where available."""
+    playlist_id = YOUTUBE_PLAYLISTS.get(slug, "")
+    if video_id:
+        yt_href = f"https://www.youtube.com/watch?v={video_id}"
+        yt_label = "&#9654; Watch on YouTube"
+    elif playlist_id:
+        yt_href = f"https://www.youtube.com/playlist?list={playlist_id}"
+        yt_label = "&#9654; Watch on YouTube"
+    else:
+        yt_href = YOUTUBE_CHANNEL
+        yt_label = "&#9654; Watch on YouTube"
+    yt_btn = (f'<a class="btn btn-youtube" href="{html.escape(yt_href, quote=True)}" '
+              'target="_blank" rel="noopener" aria-label="Watch this episode on YouTube">'
+              f'{yt_label}</a>')
+    return ('<div class="actions watch-row">' + yt_btn
+            + youtube_music_btn(ep_title, video_id)
+            + spotify_btn + apple_btn(slug) + "</div>")
+
+
+# Click-to-load YouTube facade: no iframe (and no YouTube cookies/tracking)
+# until the visitor presses play. Embed uses youtube-nocookie, no autoplay.
+YT_LAZY_SCRIPT = """<script>(function(){document.querySelectorAll(".yt-lazy").forEach(function(box){var btn=box.querySelector(".yt-play");if(!btn)return;btn.addEventListener("click",function(){var id=box.getAttribute("data-video-id");var f=document.createElement("iframe");f.src="https://www.youtube-nocookie.com/embed/"+id+"?rel=0";f.title=box.getAttribute("data-title")||"YouTube video";f.allow="accelerometer; encrypted-media; picture-in-picture";f.allowFullscreen=true;f.setAttribute("frameborder","0");box.innerHTML="";box.appendChild(f);box.classList.add("yt-loaded")})})})();</script>"""
+
+
+def yt_lazy_player(video_id, ep_title, cover=""):
+    thumb = cover or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return (
+        f'<div class="yt-lazy" data-video-id="{html.escape(video_id, quote=True)}" '
+        f'data-title="{html.escape(ep_title, quote=True)}">'
+        f'<img src="{html.escape(thumb, quote=True)}" alt="{html.escape(ep_title, quote=True)} on YouTube" loading="lazy">'
+        f'<button type="button" class="yt-play" aria-label="Play {html.escape(ep_title, quote=True)} on YouTube">'
+        '&#9654;<span>Watch on YouTube</span></button></div>'
+    )
+
+
+def normalize_title(text):
+    text = html.unescape(text or "").lower()
+    text = text.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    text = re.sub(r"\s*[|\u2013\u2014-]\s*chanaunleashed\s*$", "", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def fetch_youtube_videos(playlist_id):
+    """{normalised_title: video_id} for a YouTube playlist.
+
+    First tries the playlist RSS feed; if that fails or is empty, falls
+    back to parsing video ids/titles from the public playlist page.
+    Returns {} on any failure so the build never breaks."""
+    videos = {}
+    # 1) Playlist RSS
+    try:
+        url = f"https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"
+        req = urllib.request.Request(url, headers=BROWSER_UA)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            root = ET.fromstring(resp.read())
+        ns = {"a": "http://www.w3.org/2005/Atom",
+              "yt": "http://www.youtube.com/xml/schemas/2015"}
+        for entry in root.findall("a:entry", ns):
+            vid = entry.findtext("yt:videoId", default="", namespaces=ns)
+            title = entry.findtext("a:title", default="", namespaces=ns)
+            if vid and title:
+                videos.setdefault(normalize_title(title), vid)
+    except Exception as exc:
+        print(f"WARNING YouTube playlist RSS failed {playlist_id}: {exc}")
+    if videos:
+        return videos
+    # 2) Playlist page fallback (ytInitialData playlistVideoRenderer items)
+    try:
+        url = f"https://www.youtube.com/playlist?list={playlist_id}&hl=en&gl=US"
+        headers = dict(BROWSER_UA)
+        headers["Accept-Language"] = "en-US"
+        headers["Cookie"] = "CONSENT=YES+1"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            page = resp.read().decode("utf-8", "ignore")
+        pairs = re.findall(
+            r'"playlistVideoRenderer":\{"videoId":"([A-Za-z0-9_-]{6,})"'
+            r'.*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', page)
+        # Current playlist pages use lockupViewModel items instead.
+        for chunk in page.split('"lockupViewModel"')[1:]:
+            vid_m = re.search(r'"contentId":"([A-Za-z0-9_-]{6,})"', chunk)
+            title_m = re.search(r'"title":\{"content":"((?:[^"\\]|\\.)*)"', chunk)
+            if vid_m and title_m:
+                pairs.append((vid_m.group(1), title_m.group(1)))
+        for vid, raw_title in pairs:
+            try:
+                title = json.loads(f'"{raw_title}"')
+            except Exception:
+                title = raw_title
+            if vid and title:
+                videos.setdefault(normalize_title(title), vid)
+    except Exception as exc:
+        print(f"WARNING YouTube playlist page failed {playlist_id}: {exc}")
+    return videos
+
+
+HASHTAG_RE = re.compile(r"(?<![\w/&#])#[A-Za-z][A-Za-z0-9_]*")
+
+
+def strip_hashtags_html(desc_html):
+    """Remove hashtags from website episode pages (they stay on Spotify
+    and on the Topics page). Cleans up paragraphs left empty."""
+    cleaned = HASHTAG_RE.sub("", desc_html)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"<p>\s*</p>", "", cleaned)
+    cleaned = re.sub(r"<p>\s*<br>\s*</p>", "", cleaned)
+    return cleaned.strip()
+
+
+def strip_hashtags_text(text):
+    return re.sub(r"\s+", " ", HASHTAG_RE.sub("", text or "")).strip()
+
+
+def add_note_headings(desc_html):
+    """Safe automatic headings: a short standalone paragraph that reads
+    like a label (no sentence-ending punctuation, or bold-only) becomes
+    an <h3>. Everything else is left untouched."""
+    def repl(m):
+        inner = m.group(1).strip()
+        plain = re.sub(r"<[^>]+>", "", inner).strip()
+        bold_only = bool(re.fullmatch(r"<(strong|b)>.*</\1>", inner, re.S))
+        label_like = (
+            3 <= len(plain) <= 60
+            and not plain.endswith((".", "!", "?", ",", ";"))
+            and "http" not in plain
+            and len(plain.split()) <= 8
+        )
+        if bold_only or label_like:
+            return f"<h3>{plain}</h3>"
+        return m.group(0)
+    return re.sub(r"<p>(.*?)</p>", repl, desc_html, flags=re.S)
+
+
+def key_takeaways(raw_desc, limit=3):
+    """Three main points from the description's own first sentences.
+    Nothing invented: sentences are lifted as written, skipping links,
+    hashtags, affiliate/rights lines and calls to action."""
+    text = plain_text(raw_desc, limit=6000)
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    skip = ("http", "our pick", "affiliate", "disclosure", "follow us",
+            "subscribe", "share this", "rights reserved", "copyright",
+            "link in", "check the link", "amazon")
+    picks = []
+    for s in sentences:
+        s = strip_hashtags_text(s).strip(" \u2022-")
+        low = s.lower()
+        if not (40 <= len(s) <= 230):
+            continue
+        if any(k in low for k in skip):
+            continue
+        if s in picks:
+            continue
+        picks.append(s)
+        if len(picks) >= limit:
+            break
+    return picks
+
+
+def takeaways_box(raw_desc):
+    points = key_takeaways(raw_desc)
+    if not points:
+        return ""
+    items = "".join(f"<li>{html.escape(p)}</li>" for p in points)
+    return (f'<section class="takeaways" aria-label="Key takeaways">'
+            f"<h2>Key takeaways</h2><ul>{items}</ul></section>")
+
+
+def split_picks(desc_html):
+    """Split show notes at the affiliate 'Our picks' block so the
+    disclosure can sit directly above the product links at the bottom.
+    Returns (notes_html, picks_html)."""
+    m = re.search(r"our picks", desc_html, re.I)
+    if not m:
+        return desc_html, ""
+    start = desc_html.rfind("<p", 0, m.start())
+    h_start = desc_html.rfind("<h3", 0, m.start())
+    start = max(start, h_start)
+    if start <= 0:
+        return desc_html, ""
+    return desc_html[:start].strip(), desc_html[start:].strip()
+
 
 # One script wires up every big share row on a page; include it once only,
 # after the last share row, else handlers would attach twice.
@@ -310,6 +525,40 @@ background:linear-gradient(180deg,var(--accent-soft,transparent),rgba(0,0,0,0) 7
 .prevnext[class*="show-"] a{border-top:3px solid var(--accent)}
 .prevnext[class*="show-"] .pn-label{color:var(--accent-text)}
 @media(max-width:640px){.page-head{padding:1rem 1rem .4rem}}
+/* Watch/listen first row, lazy YouTube player, takeaways, featured */
+.watch-row{align-items:stretch}
+.watch-row .btn-youtube{flex:2 1 220px;display:inline-flex;align-items:center;justify-content:center}
+.btn-ytmusic{border:3px solid #ff4e45;color:#ffb3ad}
+.btn-ytmusic:hover{background:var(--card2);color:#ffd0cc}
+.yt-section{max-width:900px;margin:0 auto 1.5rem}
+.yt-lazy{position:relative;aspect-ratio:16/9;background:#000;border:1px solid var(--border);
+border-radius:16px;overflow:hidden}
+.yt-lazy img{width:100%;height:100%;object-fit:cover;display:block;opacity:.92}
+.yt-lazy iframe{width:100%;height:100%;border:0;display:block}
+.yt-play{position:absolute;inset:0;width:100%;height:100%;background:rgba(0,0,0,.28);
+border:0;color:#ffe600;font-size:3.2rem;font-weight:900;cursor:pointer;font-family:inherit;
+display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.4rem;
+text-shadow:0 2px 14px rgba(0,0,0,.8)}
+.yt-play span{font-size:1.15rem;text-decoration:underline;text-underline-offset:4px}
+.yt-play:hover{background:rgba(0,0,0,.15)}
+.takeaways{background:var(--card2);border:1px solid var(--border);border-left:5px solid var(--gold);
+border-radius:14px;padding:1.1rem 1.3rem;max-width:760px;margin:1.75rem 0}
+.takeaways h2{margin:0 0 .6rem;font-size:1.2rem}
+.takeaways ul{margin:0 0 0 1.3rem}
+.takeaways li{margin:.35rem 0}
+.notes h3{color:var(--gold2);font-size:1.12rem;margin:1.6rem 0 .6rem}
+.audio-bottom{max-width:760px;margin:2.25rem 0 0}
+.audio-bottom h2{margin-bottom:.4rem}
+.featured{display:grid;grid-template-columns:minmax(200px,340px) 1fr;gap:1.6rem;align-items:center;
+background:linear-gradient(180deg,var(--accent-soft,rgba(212,167,44,.14)),var(--card) 70%);
+border:1px solid var(--accent,var(--gold));border-top:5px solid var(--accent,var(--gold));
+border-radius:18px;padding:1.4rem;margin:1.75rem 0}
+.featured .cover{border-radius:14px}
+.featured h2{margin:0 0 .5rem}
+.featured .feat-title{font-size:clamp(1.35rem,3.5vw,1.9rem);font-weight:900;line-height:1.2;margin-bottom:.5rem}
+.featured .feat-title a{color:var(--text);text-decoration:none}
+.featured .feat-title a:hover{color:var(--gold2)}
+@media(max-width:640px){.featured{grid-template-columns:1fr;padding:1rem}}
 """
 
 ALLOWED_TAGS = {"p", "br", "a", "strong", "b", "em", "i", "ul", "ol", "li", "blockquote"}
@@ -649,6 +898,7 @@ def build():
     health_picks = {}
     topics = {}
     report = {}
+    youtube_report = {}
 
     for show in feeds:
         slug, title = show["slug"], show["title"]
@@ -678,7 +928,8 @@ def build():
                     "title": ep_title, "slug": ep_slug, "date_iso": date_iso,
                     "date_label": date_label, "dt": dt, "audio": audio,
                     "cover": ep_cover or cover, "desc_html": sanitize(raw_desc),
-                    "desc_plain": plain_text(raw_desc), "raw_desc": raw_desc,
+                    "desc_plain": strip_hashtags_text(plain_text(raw_desc)),
+                    "raw_desc": raw_desc,
                     "duration": child_text(item, f"{ITUNES}duration"),
                     "link": child_text(item, "link"),
                     "show_slug": slug, "show_title": title,
@@ -691,6 +942,20 @@ def build():
 
         episodes.sort(key=lambda e: e["dt"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
         report[slug] = {"episodes": len(episodes), "error": error}
+        # Match episodes to YouTube videos by normalised title.
+        playlist_id = YOUTUBE_PLAYLISTS.get(slug, "")
+        yt_videos = fetch_youtube_videos(playlist_id) if playlist_id else {}
+        matched = 0
+        for ep in episodes:
+            ep["youtube_id"] = yt_videos.get(normalize_title(ep["title"]), "")
+            if ep["youtube_id"]:
+                matched += 1
+        youtube_report[slug] = {
+            "playlist_id": playlist_id, "videos_found": len(yt_videos),
+            "matched": matched, "episodes": len(episodes),
+        }
+        print(f"YouTube match {slug}: {matched}/{len(episodes)} episodes "
+              f"({len(yt_videos)} playlist videos)")
         for ep in episodes:
             for tag in re.findall(r"#([A-Za-z][A-Za-z0-9_]*)", ep["raw_desc"]):
                 topics.setdefault(tag, []).append(ep)
@@ -725,10 +990,32 @@ def build():
                 f'alt="{html.escape(title, quote=True)} cover art" loading="lazy">'
                 if ep["cover"] else ""
             )
+            # Website notes: hashtags removed (Topics page keeps them),
+            # safe headings added, affiliate block split to the bottom so
+            # the disclosure sits directly above the product links.
+            desc_clean = add_note_headings(strip_hashtags_html(ep["desc_html"]))
+            notes_html, picks_html = split_picks(desc_clean)
+            has_affiliate = bool(picks_html) or "link.amazon" in ep["desc_html"] \
+                or slug == "fat-loss-healthy-food-and-fasting"
             disclosure_box = (
                 f'<div class="disclosure"><strong>Affiliate disclosure:</strong> {html.escape(DISCLOSURE)}</div>'
-                if slug == "fat-loss-healthy-food-and-fasting" else ""
+                if has_affiliate else ""
             )
+            picks_section = ""
+            if picks_html:
+                picks_section = (disclosure_box
+                                 + f'<div class="notes picks-notes">{picks_html}</div>')
+            elif disclosure_box:
+                picks_section = disclosure_box
+            yt_section = ""
+            if ep.get("youtube_id"):
+                yt_section = ('<section class="yt-section" aria-label="Watch on YouTube">'
+                              + yt_lazy_player(ep["youtube_id"], ep["title"], ep["cover"])
+                              + "</section>" + YT_LAZY_SCRIPT)
+            audio_section = ""
+            if player:
+                audio_section = ('<section class="audio-bottom" aria-label="Listen to the episode">'
+                                 "<h2>Listen to the episode</h2>" + player + "</section>")
             meta_bits = " &middot; ".join(
                 b for b in [html.escape(ep["date_label"]), html.escape(ep["duration"])] if b
             )
@@ -760,7 +1047,7 @@ def build():
             more = ""
             if len(episodes) > 1:
                 picks = [episodes[(idx + 1 + i) % len(episodes)] for i in range(min(6, len(episodes) - 1))]
-                more = ('<h2>More episodes</h2><div class="grid">'
+                more = ('<h2>Related episodes</h2><div class="grid">'
                         + "".join(ep_card(m, f'{m["slug"]}.html') for m in picks) + "</div>")
 
             body = f"""
@@ -768,13 +1055,16 @@ def build():
 <div class="hero page-head{accent_class(slug)}"><div>{cover_tag}</div><div>
 <h1>{html.escape(ep['title'])}</h1>
 <p class="subtitle">{html.escape(title)}{' &middot; ' + meta_bits if meta_bits else ''}</p>
-{player}
-{share_row_top}
 {ep_badges}
-{top_actions(ep['title'], spotify_btn + apple_btn(slug) + f'<a class="btn btn-outline" href="{LINKTREE}" target="_blank" rel="noopener">All Links</a>')}
+{watch_row(slug, ep['title'], ep.get('youtube_id', ''), spotify_btn)}
+{share_row_top}
+{top_actions(ep['title'], f'<a class="btn btn-outline" href="{LINKTREE}" target="_blank" rel="noopener">All Links</a>')}
 </div></div>
-{disclosure_box}
-<div class="notes">{ep['desc_html']}</div>
+{yt_section}
+{takeaways_box(ep['raw_desc'])}
+<div class="notes">{notes_html}</div>
+{audio_section}
+{picks_section}
 <p style="margin-top:2rem"><a class="btn" href="{LINKTREE}" target="_blank" rel="noopener">Follow ChanaUnleashed everywhere</a></p>
 {pn}
 {more}
@@ -871,6 +1161,33 @@ btn.textContent=newest?"Sort: Newest first":"Sort: Oldest first";
         ep_card(ep, f'shows/{ep["show_slug"]}/{ep["slug"]}.html', show_title=True)
         for ep in latest[:12]
     )
+    featured_html = ""
+    if latest:
+        f = latest[0]
+        f_href = f'shows/{f["show_slug"]}/{f["slug"]}.html'
+        f_cover = (
+            f'<a href="{f_href}"><img class="cover" src="{html.escape(f["cover"], quote=True)}" '
+            f'alt="{html.escape(f["title"], quote=True)} cover art" loading="lazy"></a>'
+            if f.get("cover") else ""
+        )
+        f_badges = '<div class="badges" style="margin:.6rem 0">' + "".join(
+            f'<span class="badge">{html.escape(x)}</span>'
+            for x in [f["show_title"], f["date_label"], f["duration"]] if x) + "</div>"
+        f_spotify = ""
+        f_host = (urlparse(f.get("link", "")).hostname or "").lower()
+        if f_host.endswith("spotify.com") and "/episode" in f["link"]:
+            f_spotify = (f'<a class="btn btn-outline" href="{html.escape(f["link"], quote=True)}" '
+                         'target="_blank" rel="noopener">&#9654; Listen on Spotify</a>')
+        featured_html = f"""
+<section class="featured{accent_class(f['show_slug'])}" aria-label="Featured episode">
+<div>{f_cover}</div><div>
+<h2>Featured episode</h2>
+<p class="feat-title"><a href="{f_href}">{html.escape(f['title'])}</a></p>
+{f_badges}
+<p class="subtitle">{html.escape(strip_hashtags_text(plain_text(f['raw_desc'], limit=220)))}</p>
+{watch_row(f['show_slug'], f['title'], f.get('youtube_id', ''), f_spotify)}
+<p><a class="btn" href="{f_href}">Open episode page</a></p>
+</div></section>"""
     home_body = f"""
 <h1>Podcasts for outwork the algorithm!</h1>
 <p class="subtitle">Nine original ChanaUnleashed shows: health, sleep, mystery, psychology,
@@ -891,6 +1208,7 @@ or read <a href="about.html">more about ChanaUnleashed</a>.</p>
 <p class="subtitle" id="searchCount"></p>
 <div class="grid" id="searchGrid"></div>
 </div>
+{featured_html}
 <div class="grid">{''.join(show_cards)}</div>
 <h2>Latest episodes</h2>
 <div class="grid">{latest_cards}</div>
@@ -1159,7 +1477,11 @@ teach about, in one place. {len(pick_cards)} picks.</p>
         f"User-agent: *\nAllow: /\nSitemap: {SITE_URL}/sitemap.xml\n", encoding="utf-8"
     )
     total = sum(v["episodes"] for v in report.values())
-    print(json.dumps({"site_url": SITE_URL, "shows": report, "total_episodes": total}, indent=2))
+    yt_matched = sum(v["matched"] for v in youtube_report.values())
+    print(json.dumps({"site_url": SITE_URL, "shows": report,
+                      "total_episodes": total,
+                      "youtube": youtube_report,
+                      "youtube_matched": yt_matched}, indent=2))
 
 
 if __name__ == "__main__":
